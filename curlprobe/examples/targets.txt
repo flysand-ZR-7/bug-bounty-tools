@@ -1,0 +1,7 @@
+# Sample recon targets for curlprobe v2.0 (testing 200, 301, 302, 404)
+https://example.com
+http://github.com
+https://httpstat.us/200
+https://httpstat.us/301
+https://httpstat.us/302
+https://httpstat.us/404

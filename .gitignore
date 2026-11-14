@@ -1,0 +1,10 @@
+# Compiled binaries
+*.exe
+*.out
+gqlhunter/gqlhunter
+
+# Scan artifacts & output directories
+**/evidence/
+**/schemas/
+*report.json
+*report.md

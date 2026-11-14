@@ -1,0 +1,5 @@
+# Sample targets list for GQLHunter (-l examples/targets.txt)
+# Provide base domains or URLs; GQLHunter will probe 65+ GraphQL routes and scrape JS files automatically.
+https://countries.trevorblades.com
+https://rickandmortyapi.com
+https://spacex-production.up.railway.app

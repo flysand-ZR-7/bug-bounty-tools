@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.java text eol=lf
+*.bcheck text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.jar binary

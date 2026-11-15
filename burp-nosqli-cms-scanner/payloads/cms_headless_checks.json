@@ -1,0 +1,158 @@
+{
+  "version": "2.0.0",
+  "cms_platforms": [
+    {
+      "name": "Strapi Headless CMS",
+      "passive_fingerprints": ["x-powered-by: strapi", "\"strapiVersion\"", "/api/users-permissions/"],
+      "endpoints": [
+        {
+          "path": "/api/users",
+          "expected_status": 200,
+          "match_body": ["\"username\"", "\"email\"", "\"provider\""],
+          "severity": "High",
+          "title": "Strapi CMS Public User Enumeration (/api/users)"
+        },
+        {
+          "path": "/admin/init",
+          "expected_status": 200,
+          "match_body": ["\"hasAdmin\"", "\"uuid\""],
+          "severity": "Information",
+          "title": "Strapi CMS Admin Initialization Endpoint Exposed (/admin/init)"
+        }
+      ],
+      "filter_differential_probes": [
+        {
+          "true_query": "filters%5Bid%5D%5B%24notNull%5D=true",
+          "false_query": "filters%5Bid%5D%5B%24null%5D=true",
+          "populate_probe": "populate=%2A",
+          "description": "Strapi REST API deep relational filter & populate=* operator acceptance"
+        }
+      ]
+    },
+    {
+      "name": "Directus Headless CMS",
+      "passive_fingerprints": ["x-powered-by: directus", "\"directus\""],
+      "endpoints": [
+        {
+          "path": "/server/info",
+          "expected_status": 200,
+          "match_body": ["\"project\"", "\"directus\""],
+          "severity": "Low",
+          "title": "Directus CMS Server Metadata Exposed (/server/info)"
+        },
+        {
+          "path": "/users",
+          "expected_status": 200,
+          "match_body": ["\"data\"", "\"email\"", "\"role\""],
+          "severity": "High",
+          "title": "Directus CMS Unauthenticated User Directory Exposed (/users)"
+        }
+      ],
+      "filter_differential_probes": [
+        {
+          "true_query": "filter%5Bid%5D%5B_nnull%5D=true",
+          "false_query": "filter%5Bid%5D%5B_null%5D=true",
+          "description": "Directus JSON/Bracket Filter Operator Acceptance (_nnull vs _null)"
+        }
+      ]
+    },
+    {
+      "name": "PayloadCMS",
+      "passive_fingerprints": ["payload-token", "\"collection\":\"users\""],
+      "endpoints": [
+        {
+          "path": "/api/users/me",
+          "expected_status": 200,
+          "match_body": ["\"user\"", "\"collection\""],
+          "severity": "Information",
+          "title": "PayloadCMS Identity Endpoint Detected (/api/users/me)"
+        },
+        {
+          "path": "/api/access",
+          "expected_status": 200,
+          "match_body": ["\"collections\"", "\"canAccessAdmin\""],
+          "severity": "Low",
+          "title": "PayloadCMS Access Control Matrix Exposed (/api/access)"
+        }
+      ],
+      "filter_differential_probes": [
+        {
+          "true_query": "where%5Bid%5D%5Bexists%5D=true",
+          "false_query": "where%5Bid%5D%5Bexists%5D=false",
+          "description": "PayloadCMS MongoDB/Where Query Operator Injection (where[field][exists])"
+        }
+      ]
+    },
+    {
+      "name": "WordPress & WPGraphQL",
+      "passive_fingerprints": ["wp-content", "wp-includes", "x-pingback", "wp-json"],
+      "endpoints": [
+        {
+          "path": "/wp-json/wp/v2/users",
+          "expected_status": 200,
+          "match_body": ["\"slug\"", "\"avatar_urls\""],
+          "severity": "Medium",
+          "title": "WordPress REST API User Enumeration (/wp-json/wp/v2/users)"
+        },
+        {
+          "path": "/?rest_route=/wp/v2/users",
+          "expected_status": 200,
+          "match_body": ["\"slug\"", "\"name\""],
+          "severity": "Medium",
+          "title": "WordPress REST Route Bypass User Enumeration (/?rest_route=/wp/v2/users)"
+        },
+        {
+          "path": "/graphql?query=%7B__typename%7D",
+          "expected_status": 200,
+          "match_body": ["\"RootQuery\"", "\"__typename\""],
+          "severity": "Medium",
+          "title": "WordPress WPGraphQL Endpoint Exposed (/graphql)"
+        }
+      ]
+    },
+    {
+      "name": "Drupal & JSON:API",
+      "passive_fingerprints": ["x-drupal-cache", "x-generator: drupal", "/sites/default/files"],
+      "endpoints": [
+        {
+          "path": "/jsonapi/user/user",
+          "expected_status": 200,
+          "match_body": ["\"drupal_internal__uid\"", "\"display_name\""],
+          "severity": "Medium",
+          "title": "Drupal JSON:API User Collection Exposed (/jsonapi/user/user)"
+        }
+      ],
+      "filter_differential_probes": [
+        {
+          "true_query": "filter%5Ba%5D%5Bcondition%5D%5Bpath%5D=status&filter%5Ba%5D%5Bcondition%5D%5Bvalue%5D=1",
+          "false_query": "filter%5Ba%5D%5Bcondition%5D%5Bpath%5D=status&filter%5Ba%5D%5Bcondition%5D%5Bvalue%5D=99999",
+          "description": "Drupal JSON:API Condition Filter Operator Acceptance"
+        }
+      ]
+    },
+    {
+      "name": "Ghost CMS",
+      "passive_fingerprints": ["x-cache-invalidate", "ghost-access-control", "/ghost/api/"],
+      "endpoints": [
+        {
+          "path": "/ghost/api/admin/site/",
+          "expected_status": 200,
+          "match_body": ["\"site\"", "\"version\""],
+          "severity": "Information",
+          "title": "Ghost CMS Admin Site Metadata Exposed (/ghost/api/admin/site/)"
+        }
+      ]
+    },
+    {
+      "name": "Supabase / PostgREST",
+      "passive_fingerprints": ["content-range:", "postgrest", "sb-gateway-version"],
+      "filter_differential_probes": [
+        {
+          "true_query": "id=not.is.null",
+          "false_query": "id=is.null",
+          "description": "PostgREST / Supabase Horizontal Filter Operator Injection"
+        }
+      ]
+    }
+  ]
+}

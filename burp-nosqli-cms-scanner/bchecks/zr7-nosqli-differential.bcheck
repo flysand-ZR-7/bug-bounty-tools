@@ -1,0 +1,19 @@
+metadata:
+    language: v2-beta
+    name: "ZR7 - NoSQLi Differential & Error Check (Raw / Encoded / Double-Encoded)"
+    description: "Audits insertion points for MongoDB, CouchDB, Elasticsearch, Redis, DynamoDB, and Headless CMS filter injection using differential payloads and error signatures."
+    author: "DeZsec // ZR-7"
+    tags: "nosqli", "mongodb", "cms", "active"
+
+given insertion point then
+    # 1. Error-Based / Syntax Probe (Single & Double Encoded)
+    send payload:
+        appending: "'\"`\\;$zr7"
+
+    if {latest.response} matches "(MongoError|MongoServerError|CastError: Cast to|BSONTypeError|unknown top level operator|unknown operator:|SearchPhaseExecutionException|WRONGTYPE Operation|AmazonDynamoDBException|InvalidFilterException|PrismaClientValidationError)" then
+        report issue:
+            severity: high
+            confidence: certain
+            detail: "YES VULNERABLE: The parameter triggered a NoSQL or Headless CMS database error signature when injected with syntax-breaking characters."
+            remediation: "Enforce strict scalar input type validation and disable verbose database exceptions."
+    end if

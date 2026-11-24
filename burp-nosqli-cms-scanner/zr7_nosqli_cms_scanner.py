@@ -227,6 +227,7 @@ class BurpExtender(IBurpExtender, IScannerCheck, IContextMenuFactory, ITab, IMes
         with self._lock:
             self._findings.clear()
             self._selected_finding = None
+            self._scanned_hosts_cms.clear()
             self._table_model.fireTableDataChanged()
             self._details_pane.setText("")
             self._req_viewer.setMessage(bytearray(), True)
@@ -234,15 +235,33 @@ class BurpExtender(IBurpExtender, IScannerCheck, IContextMenuFactory, ITab, IMes
             self._lbl_status.setText("Cleared | Verified Findings: 0")
 
     def _copy_sqlmap_cmd(self, event):
-        if self._selected_finding is None or self._selected_finding.request_response is None:
+        if self._selected_finding is None:
             return
-        rr = self._selected_finding.request_response
+        rr = self._selected_finding.base_rr or self._selected_finding.request_response
+        if rr is None:
+            return
         req_info = self._helpers.analyzeRequest(rr)
         url = str(req_info.getUrl())
+        method = req_info.getMethod()
+        headers = req_info.getHeaders()
+        cmd = ["sqlmap -u \"" + url.replace("\"", "\\\"") + "\""]
+        body_offset = req_info.getBodyOffset()
+        req_bytes = rr.getRequest()
+        if method.upper() != "GET" and len(req_bytes) > body_offset:
+            body_str = self._helpers.bytesToString(req_bytes[body_offset:])
+            cmd.append("--method=" + method)
+            cmd.append("--data=\"" + body_str.replace("\"", "\\\"") + "\"")
+        for i in range(1, len(headers)):
+            h = headers[i]
+            low = h.lower()
+            if low.startswith("cookie:") or low.startswith("authorization:") or low.startswith("x-") or low.startswith("content-type:"):
+                cmd.append("-H \"" + h.replace("\"", "\\\"") + "\"")
         param = self._selected_finding.parameter
-        p_flag = (" -p \"" + param.replace("\"", "\\\"") + "\"") if (param and param != "(Endpoint)" and not param.startswith("Header:")) else ""
-        cmd = "sqlmap -u \"" + url + "\"" + p_flag + " --batch --level=3 --risk=2 --random-agent"
-        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(StringSelection(cmd), None)
+        clean_param = param.replace("JSON:", "").replace("Header:", "") if param else ""
+        if clean_param and clean_param != "(Endpoint)" and clean_param != "(Response)" and not clean_param.startswith("/"):
+            cmd.append("-p \"" + clean_param.replace("\"", "\\\"") + "\"")
+        cmd.append("--batch --level=3 --risk=2 --random-agent")
+        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(StringSelection(" ".join(cmd)), None)
         self._lbl_status.setText("Copied sqlmap cmd to clipboard!")
 
     def _copy_curl_cmd(self, event):
@@ -1221,6 +1240,7 @@ class FindingEntry(object):
         self.confidence = confidence
         self.issue_obj = issue_obj
         msgs = issue_obj.getHttpMessages()
+        self.base_rr = msgs[0] if len(msgs) > 0 else None
         self.request_response = msgs[1] if len(msgs) > 1 else (msgs[0] if len(msgs) > 0 else None)
 
 

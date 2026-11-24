@@ -141,7 +141,7 @@ func (s *Scanner) checkIntrospection(url string, findings *[]types.VulnFinding) 
 		fmt.Printf("%s\n", colorize(s.noCol(), "\033[33m", fmt.Sprintf("[!] Introspection request blocked by edge/auth (HTTP %d)", resp.StatusCode)))
 		s.reportFinding(findings, "GQL-001", name, "INFO", resp.StatusCode, resp.Duration.Seconds(),
 			"Introspection query blocked by authentication or edge firewall.",
-			map[string]interface{}{"blocked": true, "http_status": resp.StatusCode}, resp.Body, "", "", nil, nil,
+			map[string]interface{}{"blocked": true, "http_status": resp.StatusCode}, resp.Body, "", "", "", nil, nil,
 			"Ensure introspection remains disabled in production for unauthenticated and standard users.")
 		return false
 	}
@@ -250,11 +250,18 @@ func (s *Scanner) checkSuggestiveErrors(url string, preHarvested []string, findi
 	resp, err := s.Client.PostPayloadJSON(url, payload, nil)
 
 	var suggestions []string
-	suggestions = append(suggestions, preHarvested...)
+	seenSug := make(map[string]bool)
+	for _, s := range preHarvested {
+		if s != "" && !seenSug[s] {
+			seenSug[s] = true
+			suggestions = append(suggestions, s)
+		}
+	}
 	if err == nil && resp != nil {
 		matches := suggestQuoteRegex.FindAllStringSubmatch(resp.Body, -1)
 		for _, m := range matches {
-			if len(m) >= 2 {
+			if len(m) >= 2 && m[1] != "" && !seenSug[m[1]] {
+				seenSug[m[1]] = true
 				suggestions = append(suggestions, m[1])
 			}
 		}
@@ -286,7 +293,7 @@ func (s *Scanner) checkDeprecatedFields(url string, findings *[]types.VulnFindin
 		"query": `{ __type(name:"Query"){ fields(includeDeprecated:true){ name isDeprecated deprecationReason } } }`,
 	}
 	resp, err := s.Client.PostPayloadJSON(url, payload, nil)
-	if err == nil && resp != nil && strings.Contains(resp.Body, `"isDeprecated":true`) || strings.Contains(resp.Body, `"isDeprecated": true`) {
+	if err == nil && resp != nil && (strings.Contains(resp.Body, `"isDeprecated":true`) || strings.Contains(resp.Body, `"isDeprecated": true`)) {
 		s.printResult(false, fmt.Sprintf("%s: deprecated fields exposed", name))
 		verifyCurl := s.Client.BuildVerifyCurlPost(url, payload, false)
 		redactedCurl := s.Client.BuildVerifyCurlPost(url, payload, true)
@@ -461,11 +468,12 @@ func (s *Scanner) checkFragmentExplosion(url string, fragCount int, findings *[]
 
 func (s *Scanner) checkDeeplyNested(url string, depth int, findings *[]types.VulnFinding) {
 	name := "Deep query handling (depth limit)"
-	var fields []string
+	inner := "name kind"
 	for i := 0; i < depth; i++ {
-		fields = append(fields, "__typename")
+		inner = "name kind ofType { " + inner + " }"
 	}
-	payload := map[string]interface{}{"query": "{ " + strings.Join(fields, " ") + " }"}
+	nestedQuery := "{ __schema { types { fields { type { " + inner + " } } } } }"
+	payload := map[string]interface{}{"query": nestedQuery}
 	resp, err := s.Client.PostPayloadJSON(url, payload, nil)
 	if err == nil && resp != nil {
 		tt := resp.Duration.Seconds()
@@ -474,11 +482,11 @@ func (s *Scanner) checkDeeplyNested(url string, depth int, findings *[]types.Vul
 			verifyCurl := s.Client.BuildVerifyCurlPost(url, payload, false)
 			redactedCurl := s.Client.BuildVerifyCurlPost(url, payload, true)
 			s.reportFinding(findings, "GQL-012", name, "LOW", resp.StatusCode, tt,
-				fmt.Sprintf("Slow response (%.2fs) at depth %d.", tt, depth),
+				fmt.Sprintf("Slow response (%.2fs) at nesting depth %d.", tt, depth),
 				map[string]interface{}{"depth": depth, "latency_s": tt},
 				prettyJSON(resp.RawBytes), fmt.Sprintf("Latency: %.2fs at depth %d", tt, depth), verifyCurl, redactedCurl,
 				func() (*client.ResponseData, error) { return s.Client.PostPayloadJSON(url, payload, nil) },
-				[]string{"__typename"},
+				[]string{"ofType", "types"},
 				"Configure a strict query depth limit on the GraphQL server.")
 			return
 		}

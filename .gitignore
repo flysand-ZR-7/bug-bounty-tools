@@ -1,7 +1,10 @@
-# Compiled binaries
+# Compiled binaries & temporary build outputs
 *.exe
 *.out
 gqlhunter/gqlhunter
+curlprobe/curlprobe
+burp-nosqli-cms-scanner/build/
+burp-nosqli-cms-scanner/build_classes/
 
 # Scan artifacts & output directories
 **/evidence/

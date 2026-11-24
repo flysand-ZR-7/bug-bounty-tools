@@ -201,10 +201,10 @@ total=${#TARGETS[@]}
 
 STATS_TMP=$(mktemp /tmp/curlprobe_stats_XXXXXX)
 
-# Serialize custom headers for worker
-HEADER_ARGS_STR=""
+# Serialize custom headers for worker (newline-separated, no unsafe eval needed)
+CUSTOM_HEADERS_NL=""
 for h in "${CUSTOM_HEADERS[@]}"; do
-  HEADER_ARGS_STR+="-H $(printf '%q' "$h") "
+  CUSTOM_HEADERS_NL+="${h}"$'\n'
 done
 
 # ── Worker Script ─────────────────────────────────────────────────────────────
@@ -231,7 +231,7 @@ PROXY_URL="${17}"
 JSON_OUTPUT="${18}"
 NO_COLOR="${19}"
 STATS_TMP="${20}"
-HEADER_ARGS_STR="${21}"
+CUSTOM_HEADERS_NL="${21}"
 
 if [[ "$NO_COLOR" == "true" ]]; then
   RED=""; GREEN=""; YELLOW=""; BLUE=""; MAGENTA=""; CYAN=""; BOLD=""; DIM=""; RESET=""
@@ -259,20 +259,26 @@ probe_once() {
   [[ "$FOLLOW_REDIRECTS" == "true" ]] && follow_flag=(-L --max-redirs "$MAX_REDIRS")
   local proxy_flag=()
   [[ -n "$PROXY_URL" ]] && proxy_flag=(-x "$PROXY_URL")
+  local header_flags=()
+  if [[ -n "$CUSTOM_HEADERS_NL" ]]; then
+    while IFS= read -r hline; do
+      [[ -n "$hline" ]] && header_flags+=(-H "$hline")
+    done <<< "$CUSTOM_HEADERS_NL"
+  fi
 
-  # Evaluate curl with headers + metrics capture
-  eval curl -s -k \
+  # Execute curl directly without eval to prevent shell expansion on special characters in URLs
+  curl -s -k \
     -X "$METHOD" \
     "${follow_flag[@]}" \
     "${proxy_flag[@]}" \
-    $HEADER_ARGS_STR \
-    -D '"$HDR_TMP"' \
-    -o '"$BODY_TMP"' \
-    -w '"%{http_code}|%{redirect_url}|%{url_effective}|%{size_download}|%{content_type}|%{time_total}"' \
+    "${header_flags[@]}" \
+    -D "$HDR_TMP" \
+    -o "$BODY_TMP" \
+    -w "%{http_code}|%{redirect_url}|%{url_effective}|%{size_download}|%{content_type}|%{time_total}" \
     --max-time "$TIMEOUT" \
     --connect-timeout "$TIMEOUT" \
-    -A '"Mozilla/5.0 (Windows NT 10.0; Win64; x64) curlprobe/2.0"' \
-    '"$target_url"' 2>/dev/null
+    -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) curlprobe/2.0" \
+    "$target_url" 2>/dev/null
 }
 
 meta=""
@@ -297,8 +303,8 @@ if [[ -z "$final_code" || "$final_code" == "000" ]]; then
   exit 0
 fi
 
-# Extract all HTTP status codes seen in the response header stream (captures 301/302 even when -fr follows them!)
-mapfile -t CHAIN_CODES < <(grep -iE '^HTTP/[0-9.]+ [0-9]{3}' "$HDR_TMP" 2>/dev/null | awk '{print $2}' | tr -d '\r')
+# Extract all HTTP status codes seen in the response header stream (excluding proxy CONNECT 200 headers)
+mapfile -t CHAIN_CODES < <(grep -iE '^HTTP/[0-9.]+ [0-9]{3}' "$HDR_TMP" 2>/dev/null | grep -vi 'Connection established' | awk '{print $2}' | tr -d '\r')
 if [[ ${#CHAIN_CODES[@]} -eq 0 ]]; then
   CHAIN_CODES=("$final_code")
 fi
@@ -436,9 +442,9 @@ fi
 
 # Save to per-status-code file if -o-dir is set (e.g., 200.txt, 301.txt, 302.txt, 404.txt)
 if [[ -n "$OUTPUT_DIR" ]]; then
-  echo "${used_url}${plain_redir}${extras_plain}" >> "${OUTPUT_DIR}/${initial_code}.txt"
+  echo "${plain_badge} ${used_url}${plain_redir}${extras_plain}" >> "${OUTPUT_DIR}/${initial_code}.txt"
   if [[ "$FOLLOW_REDIRECTS" == "true" && "$final_code" != "$initial_code" ]]; then
-    echo "${effective_url}${extras_plain}" >> "${OUTPUT_DIR}/${final_code}.txt"
+    echo "${plain_badge} ${used_url}${plain_redir}${extras_plain}" >> "${OUTPUT_DIR}/${final_code}.txt"
   fi
 fi
 WORKER_EOF
@@ -470,12 +476,16 @@ for url in "${TARGETS[@]}"; do
     "$JSON_OUTPUT" \
     "$NO_COLOR" \
     "$STATS_TMP" \
-    "$HEADER_ARGS_STR" &
+    "$CUSTOM_HEADERS_NL" &
 
   ((running++))
   if (( running >= THREADS )); then
-    wait -n 2>/dev/null || wait
-    ((running--))
+    if wait -n 2>/dev/null; then
+      ((running--))
+    else
+      wait
+      running=0
+    fi
   fi
 done
 

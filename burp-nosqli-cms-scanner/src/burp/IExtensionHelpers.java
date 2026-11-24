@@ -6,6 +6,7 @@ import java.util.List;
 public interface IExtensionHelpers {
     IRequestInfo analyzeRequest(IHttpRequestResponse request);
     IRequestInfo analyzeRequest(IHttpService httpService, byte[] request);
+    IRequestInfo analyzeRequest(byte[] request);
     IResponseInfo analyzeResponse(byte[] response);
     String bytesToString(byte[] data);
     byte[] stringToBytes(String data);

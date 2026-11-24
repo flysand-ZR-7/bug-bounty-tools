@@ -1,6 +1,5 @@
 package burp;
 
-import java.awt.Component;
 import java.io.OutputStream;
 
 public interface IBurpExtenderCallbacks {

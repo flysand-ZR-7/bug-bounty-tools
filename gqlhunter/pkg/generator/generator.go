@@ -251,7 +251,16 @@ func PrintGeneratedOperations(ops []types.GeneratedOperation, noColor bool) {
 	if len(ops) == 0 {
 		return
 	}
-	fmt.Printf("\n\033[36m\033[1m[*] Auto-Generated Ready-to-Test Queries & Mutations (%d total)\033[0m\n", len(ops))
+	cCyanBold := "\033[36m\033[1m"
+	cYellowBold := "\033[33m\033[1m"
+	cGreen := "\033[32m"
+	cGray := "\033[90m"
+	cReset := "\033[0m"
+	if noColor {
+		cCyanBold, cYellowBold, cGreen, cGray, cReset = "", "", "", "", ""
+	}
+
+	fmt.Printf("\n%s[*] Auto-Generated Ready-to-Test Queries & Mutations (%d total)%s\n", cCyanBold, len(ops), cReset)
 
 	// Show sensitive operations first, up to 8 samples in terminal (all are saved in report)
 	var prioritized []types.GeneratedOperation
@@ -276,13 +285,13 @@ func PrintGeneratedOperations(ops []types.GeneratedOperation, noColor bool) {
 		if op.IsSensitive {
 			tag += " [★ SENSITIVE: " + op.SensitiveWhy + "]"
 		}
-		fmt.Printf("\n  \033[33m\033[1m▸ %s\033[0m\n", tag)
+		fmt.Printf("\n  %s▸ %s%s\n", cYellowBold, tag, cReset)
 		for _, line := range strings.Split(op.QueryString, "\n") {
-			fmt.Printf("    \033[90m%s\033[0m\n", line)
+			fmt.Printf("    %s%s%s\n", cGray, line, cReset)
 		}
-		fmt.Printf("    \033[32mCurl PoC:\033[0m\n    %s\n", strings.ReplaceAll(op.CurlCommand, "\n", "\n    "))
+		fmt.Printf("    %sCurl PoC:%s\n    %s\n", cGreen, cReset, strings.ReplaceAll(op.CurlCommand, "\n", "\n    "))
 	}
 	if len(prioritized) > limit {
-		fmt.Printf("\n  \033[90m... plus %d more generated queries/mutations (use -o report.json or -md report.md to export all).\033[0m\n", len(prioritized)-limit)
+		fmt.Printf("\n  %s... plus %d more generated queries/mutations (use -o report.json or -md report.md to export all).%s\n", cGray, len(prioritized)-limit, cReset)
 	}
 }

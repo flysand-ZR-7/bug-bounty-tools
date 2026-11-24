@@ -176,18 +176,19 @@ func (p *Prober) executeSingleProbe(rawTarget, targetURL string) (*ProbeResult, 
 			if req.Response != nil {
 				sc := req.Response.StatusCode
 				loc := req.Response.Header.Get("Location")
-				prevURL := ""
+				prevURL := targetURL
 				if len(via) > 0 {
 					prevURL = via[len(via)-1].URL.String()
 				}
+				resolvedLoc := resolveLocation(prevURL, loc)
 				statusChain = append(statusChain, sc)
 				hops = append(hops, RedirectHop{
 					StatusCode: sc,
 					URL:        prevURL,
-					Location:   loc,
+					Location:   resolvedLoc,
 				})
-				if firstLocation == "" && loc != "" {
-					firstLocation = loc
+				if firstLocation == "" && resolvedLoc != "" {
+					firstLocation = resolvedLoc
 				}
 			}
 			// If FollowRedirects (-fr) is false, stop immediately at the 301/302 response!

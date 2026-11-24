@@ -149,8 +149,13 @@ func main() {
 		if ep.IDEType != "" {
 			ideInfo = fmt.Sprintf(" | IDE: %s", ep.IDEType)
 		}
-		fmt.Printf("  \033[32m\033[1m[FOUND #%d]\033[0m %-48s [HTTP %d | %dms | %s | Engine: %s%s]\n",
-			ep.Index, ep.EndpointURL, ep.StatusCode, ep.LatencyMs, ep.DetectionMethod, ep.EngineHint, ideInfo)
+		if opts.NoColor {
+			fmt.Printf("  [FOUND #%d] %-48s [HTTP %d | %dms | %s | Engine: %s%s]\n",
+				ep.Index, ep.EndpointURL, ep.StatusCode, ep.LatencyMs, ep.DetectionMethod, ep.EngineHint, ideInfo)
+		} else {
+			fmt.Printf("  \033[32m\033[1m[FOUND #%d]\033[0m %-48s [HTTP %d | %dms | %s | Engine: %s%s]\n",
+				ep.Index, ep.EndpointURL, ep.StatusCode, ep.LatencyMs, ep.DetectionMethod, ep.EngineHint, ideInfo)
+		}
 	})
 
 	// If the user explicitly passed -t (direct endpoint) and it didn't match standard fingerprint (e.g. requires specific query), still allow scanning it
@@ -292,16 +297,24 @@ func main() {
 }
 
 func printDiscoveredTable(endpoints []types.DiscoveredEndpoint, noColor bool) {
-	fmt.Printf("\n\033[36m\033[1m┌──────────────────────────────────────────────────────────────────────────────────────────┐\033[0m\n")
-	fmt.Printf("\033[36m\033[1m│ DISCOVERED GRAPHQL ENDPOINTS (%-2d confirmed)                                              │\033[0m\n", len(endpoints))
-	fmt.Printf("\033[36m\033[1m└──────────────────────────────────────────────────────────────────────────────────────────┘\033[0m\n")
+	cCyanBold := "\033[36m\033[1m"
+	cBold := "\033[1m"
+	cReset := "\033[0m"
+	if noColor {
+		cCyanBold = ""
+		cBold = ""
+		cReset = ""
+	}
+	fmt.Printf("\n%s┌──────────────────────────────────────────────────────────────────────────────────────────┐%s\n", cCyanBold, cReset)
+	fmt.Printf("%s│ DISCOVERED GRAPHQL ENDPOINTS (%-2d confirmed)                                              │%s\n", cCyanBold, len(endpoints), cReset)
+	fmt.Printf("%s└──────────────────────────────────────────────────────────────────────────────────────────┘%s\n", cCyanBold, cReset)
 	for _, ep := range endpoints {
 		ide := ""
 		if ep.IDEType != "" {
 			ide = fmt.Sprintf(" [IDE: %s]", ep.IDEType)
 		}
-		fmt.Printf("  [%d] \033[1m%-50s\033[0m | HTTP %d | %dms | %s | %s%s\n",
-			ep.Index, ep.EndpointURL, ep.StatusCode, ep.LatencyMs, ep.EngineHint, strings.Join(ep.AllowedMethods, ", "), ide)
+		fmt.Printf("  [%d] %s%-50s%s | HTTP %d | %dms | %s | %s%s\n",
+			ep.Index, cBold, ep.EndpointURL, cReset, ep.StatusCode, ep.LatencyMs, ep.EngineHint, strings.Join(ep.AllowedMethods, ", "), ide)
 	}
 }
 

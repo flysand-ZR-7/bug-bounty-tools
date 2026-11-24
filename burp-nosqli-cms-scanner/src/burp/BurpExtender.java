@@ -45,6 +45,7 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
     private final List<FindingEntry> findings = new ArrayList<FindingEntry>();
     private final Set<String> scannedRequestHashes = Collections.synchronizedSet(new HashSet<String>());
     private final Set<String> passiveCmsHosts = Collections.synchronizedSet(new HashSet<String>());
+    private final Set<String> activeCmsHosts = Collections.synchronizedSet(new HashSet<String>());
 
     private JPanel mainPanel;
     private JLabel statusLabel;
@@ -205,7 +206,13 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
                     selectedFinding = null;
                     tableModel.fireTableDataChanged();
                 }
-                updateStatus("Cleared findings list.");
+                scannedRequestHashes.clear();
+                passiveCmsHosts.clear();
+                activeCmsHosts.clear();
+                requestsScanned = 0;
+                confirmedHigh = 0;
+                probesSent = 0;
+                updateStatus("Cleared findings list and scan cache.");
             }
         });
 
@@ -292,13 +299,14 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
 
     private void copySqlmapCommand() {
         FindingEntry f = selectedFinding;
-        if (f == null || f.trueRR == null) {
+        if (f == null || (f.baseRR == null && f.trueRR == null)) {
             JOptionPane.showMessageDialog(mainPanel, "Select a finding row in the table first.", "ZR7 Scanner", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
-        IRequestInfo info = helpers.analyzeRequest(f.trueRR);
+        IHttpRequestResponse targetRR = f.baseRR != null ? f.baseRR : f.trueRR;
+        IRequestInfo info = helpers.analyzeRequest(targetRR);
         URL u = info.getUrl();
-        byte[] raw = f.trueRR.getRequest();
+        byte[] raw = targetRR.getRequest();
         int bodyOffset = info.getBodyOffset();
         String body = bodyOffset < raw.length ? helpers.bytesToString(Arrays.copyOfRange(raw, bodyOffset, raw.length)) : "";
 
@@ -432,7 +440,7 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
             if (pIssues != null) {
                 allIssues.addAll(pIssues);
             }
-            List<IScanIssue> aIssues = scanEntireRequest(baseRR);
+            List<IScanIssue> aIssues = scanEntireRequest(baseRR, true);
             if (aIssues != null) {
                 allIssues.addAll(aIssues);
             }
@@ -591,7 +599,7 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
 
             String reqHash = reqInfo.getMethod() + ":" + url.getHost() + ":" + url.getPath();
             if (scannedRequestHashes.add(reqHash)) {
-                issues.addAll(scanEntireRequest(baseRequestResponse));
+                issues.addAll(scanEntireRequest(baseRequestResponse, false));
             }
         } catch (Exception ex) {
             callbacks.printError("[!] ActiveScan exception: " + ex.getMessage());
@@ -797,7 +805,7 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
     // =========================================================================
     // FULL REQUEST AUDITOR (URL/Form Bracket Operators + Nested JSON/GraphQL + Headers + CMS)
     // =========================================================================
-    private List<IScanIssue> scanEntireRequest(IHttpRequestResponse baseRR) {
+    private List<IScanIssue> scanEntireRequest(IHttpRequestResponse baseRR, boolean includeParamInsertionPoints) {
         List<IScanIssue> found = new ArrayList<IScanIssue>();
         IRequestInfo reqInfo = helpers.analyzeRequest(baseRR);
         URL url = reqInfo.getUrl();
@@ -819,11 +827,13 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
                 pVal = "1";
             }
 
-            // First: test every URL/Form parameter with our Insertion Point Auditor (SQLi + NoSQLi Boolean/Error/Time)
-            IScannerInsertionPoint paramIP = new ParamInsertionPoint(baseRR.getRequest(), p);
-            List<IScanIssue> paramIssues = auditInsertionPoint(baseRR, paramIP, url, pName, pVal, profile);
-            if (!paramIssues.isEmpty()) {
-                found.addAll(paramIssues);
+            // When triggered from right-click manual scan, also run the Insertion Point Auditor on every URL/Form parameter
+            if (includeParamInsertionPoints) {
+                IScannerInsertionPoint paramIP = new ParamInsertionPoint(helpers, baseRR.getRequest(), p);
+                List<IScanIssue> paramIssues = auditInsertionPoint(baseRR, paramIP, url, pName, pVal, profile);
+                if (!paramIssues.isEmpty()) {
+                    found.addAll(paramIssues);
+                }
             }
 
             List<String[]> bracketTests = new ArrayList<String[]>();
@@ -1087,6 +1097,10 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
 
     private List<IScanIssue> auditCmsEndpoints(IHttpRequestResponse baseRR, URL url) {
         List<IScanIssue> found = new ArrayList<IScanIssue>();
+        String hostKey = url.getProtocol() + "://" + url.getHost() + ":" + url.getPort();
+        if (!activeCmsHosts.add(hostKey)) {
+            return found;
+        }
         IHttpService service = baseRR.getHttpService();
 
         String[][] cmsProbes = new String[][]{
@@ -1172,9 +1186,13 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
             int valEnd = oldParam.getValueEnd();
             String prefix = helpers.bytesToString(Arrays.copyOfRange(rawReq, 0, nameStart));
             String suffix = helpers.bytesToString(Arrays.copyOfRange(rawReq, valEnd, rawReq.length));
-            String mutated = prefix + newName + "=" + newVal + suffix;
+            byte[] mutatedBytes = helpers.stringToBytes(prefix + newName + "=" + newVal + suffix);
+            IRequestInfo info = helpers.analyzeRequest(mutatedBytes);
+            int bodyOffset = info.getBodyOffset();
+            byte[] bodyBytes = bodyOffset < mutatedBytes.length ? Arrays.copyOfRange(mutatedBytes, bodyOffset, mutatedBytes.length) : new byte[0];
+            byte[] rebuilt = helpers.buildHttpMessage(info.getHeaders(), bodyBytes);
             probesSent++;
-            return callbacks.makeHttpRequest(baseRR.getHttpService(), helpers.stringToBytes(mutated));
+            return callbacks.makeHttpRequest(baseRR.getHttpService(), rebuilt);
         } catch (Exception e) {
             return null;
         }
@@ -1195,7 +1213,7 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
         int status = info.getStatusCode();
         int offset = info.getBodyOffset();
         String body = helpers.bytesToString(Arrays.copyOfRange(respBytes, offset, respBytes.length));
-        return new ParsedResp(status, body, body.length(), latencyMs);
+        return new ParsedResp(status, body, body.length());
     }
 
     private String[] findNewError(String baseBody, String testBody) {
@@ -1290,7 +1308,7 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
             FindingEntry entry = new FindingEntry(
                 findings.size() + 1,
                 new SimpleDateFormat("HH:mm:ss").format(new Date()),
-                verdict, severity, confidence, engine, title, url, param, encoding, trueRR, falseRR
+                verdict, severity, confidence, engine, title, url, param, encoding, baseRR, trueRR, falseRR
             );
             findings.add(entry);
             rowIdx = findings.size() - 1;
@@ -1315,10 +1333,12 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
     }
 
     private static class ParamInsertionPoint implements IScannerInsertionPoint {
+        private final IExtensionHelpers helpers;
         private final byte[] baseReq;
         private final IParameter param;
 
-        ParamInsertionPoint(byte[] baseReq, IParameter param) {
+        ParamInsertionPoint(IExtensionHelpers helpers, byte[] baseReq, IParameter param) {
+            this.helpers = helpers;
             this.baseReq = baseReq;
             this.param = param;
         }
@@ -1337,7 +1357,10 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
             System.arraycopy(baseReq, 0, out, 0, valStart);
             System.arraycopy(payload, 0, out, valStart, payload.length);
             System.arraycopy(baseReq, valEnd, out, valStart + payload.length, baseReq.length - valEnd);
-            return out;
+            IRequestInfo info = helpers.analyzeRequest(out);
+            int bodyOffset = info.getBodyOffset();
+            byte[] bodyBytes = bodyOffset < out.length ? Arrays.copyOfRange(out, bodyOffset, out.length) : new byte[0];
+            return helpers.buildHttpMessage(info.getHeaders(), bodyBytes);
         }
     }
 
@@ -1367,13 +1390,11 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
         final int status;
         final String body;
         final int length;
-        final long latencyMs;
 
-        ParsedResp(int status, String body, int length, long latencyMs) {
+        ParsedResp(int status, String body, int length) {
             this.status = status;
             this.body = body;
             this.length = length;
-            this.latencyMs = latencyMs;
         }
     }
 
@@ -1388,12 +1409,13 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
         final URL url;
         final String param;
         final String encoding;
+        final IHttpRequestResponse baseRR;
         final IHttpRequestResponse trueRR;
         final IHttpRequestResponse falseRR;
 
         FindingEntry(int idx, String timestamp, String verdict, String severity, String confidence,
                      String engine, String title, URL url, String param, String encoding,
-                     IHttpRequestResponse trueRR, IHttpRequestResponse falseRR) {
+                     IHttpRequestResponse baseRR, IHttpRequestResponse trueRR, IHttpRequestResponse falseRR) {
             this.idx = idx;
             this.timestamp = timestamp;
             this.verdict = verdict;
@@ -1404,6 +1426,7 @@ public class BurpExtender implements IBurpExtender, IScannerCheck, IContextMenuF
             this.url = url;
             this.param = param;
             this.encoding = encoding;
+            this.baseRR = baseRR;
             this.trueRR = trueRR;
             this.falseRR = falseRR;
         }

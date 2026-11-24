@@ -65,7 +65,7 @@ func SaveMarkdownReport(path string, reports []types.EndpointReport) error {
 			sb.WriteString("|---|---|---|---|---|\n")
 			for _, f := range r.Findings {
 				sb.WriteString(fmt.Sprintf("| `%s` | **%s** | %s | %d | %.2fs |\n",
-					f.ID, f.Severity, f.Name, f.Status, f.LatencySec))
+					f.ID, f.Severity, strings.ReplaceAll(f.Name, "|", "\\|"), f.Status, f.LatencySec))
 			}
 			sb.WriteString("\n")
 

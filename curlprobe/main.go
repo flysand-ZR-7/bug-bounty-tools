@@ -292,8 +292,10 @@ func writeMarkdownTable(path string, results []*prober.ProbeResult) error {
 		if redir == "" {
 			redir = "-"
 		}
+		cleanTitle := strings.ReplaceAll(r.Title, "|", "\\|")
+		cleanServer := strings.ReplaceAll(r.ServerTech, "|", "\\|")
 		sb.WriteString(fmt.Sprintf("| `%s` | `%s` | `%s` | %s | %dB | %s | %dms |\n",
-			strings.Join(chain, " -> "), r.ProbedURL, redir, r.Title, r.ContentLength, r.ServerTech, r.ResponseTimeMs))
+			strings.Join(chain, " -> "), r.ProbedURL, redir, cleanTitle, r.ContentLength, cleanServer, r.ResponseTimeMs))
 	}
 	return os.WriteFile(path, []byte(sb.String()), 0644)
 }

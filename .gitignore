@@ -5,6 +5,8 @@ gqlhunter/gqlhunter
 curlprobe/curlprobe
 burp-nosqli-cms-scanner/build/
 burp-nosqli-cms-scanner/build_classes/
+ParamFinder/build_classes/
+ParamFinder/target/
 
 # Scan artifacts & output directories
 **/evidence/

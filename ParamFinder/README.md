@@ -1,20 +1,29 @@
-# ParamFinder v2.0 (Upgraded `-all` & Multi-Source Edition)
+# ParamFinder v2.5 (11-Platform Parallel Archive, `-all` & Strict Deduplication Edition)
 
 Upgraded from [MouathA/ParamFinder](https://github.com/MouathA/ParamFinder) by **flysand-ZR-7 (DeZsec)** — zero external dependencies, pre-compiled Linux/macOS/Windows executable `ParamFinder.jar` (Java 8+).
 
-## What's New in v2.0
-1. **`-all` / `--all` Flag (Zero Blacklist — Every URL & Endpoint)**:
-   - Disables the built-in static file blacklist (`.jpg`, `.jpeg`, `.png`, `.gif`, `.pdf`, `.svg`, `.json`, `.css`, `.js`, `.webp`, `.woff`, `.woff2`, `.eot`, `.ttf`, `.otf`, `.mp4`, `.txt`) so **every single URL and endpoint** is included in your output.
-2. **Precision Extension Filtering (`-ext`, `-include`, `-exclude`)**:
-   - `-ext .js,.json,.pdf,.txt,.env` — Return **only** specific file extensions.
-   - `-include .js,.json,.pdf` — Keep the default blacklist *except* allow these extensions.
-   - `-exclude .png,.jpg,.css,.woff2` — Define your own custom blacklist.
-   - Fixed the original substring bug (`url.contains(".js")` previously dropped valid endpoints like `sub.js.example.com/admin?id=1`); filtering now checks the actual URL path extension case-insensitively.
-3. **Multi-Source Passive URL Engine (`wayback`, `otx`, `urlscan`, `commoncrawl`)**:
-   - Queries **Wayback Machine CDX** (`matchType=domain` — fixed the broken `&page=/%22` typo in the original tool), **AlienVault OTX**, **URLScan.io**, and **Common Crawl**.
-   - Gracefully skips any temporarily offline/rate-limited source (and never writes HTML error pages into your output file!).
-4. **Pipeline-Ready & Multi-Domain Support**:
-   - Supports `-l domains.txt` for bulk domain lists, omits `-o` to stream clean deduplicated URLs to `stdout` (`-silent`) for piping directly into `curlprobe`, `httpx`, `nuclei`, or `gqlhunter`.
+## 11 Integrated Passive URL & Endpoint Platforms (Run in Parallel)
+
+| # | Source Flag | Platform | API Key | What It Extracts |
+|---|---|---|---|---|
+| 1 | `wayback` | **Internet Archive Wayback Machine CDX** | Free / Keyless | Historical URLs, parameters, JS/JSON/PDF/API paths (`matchType=domain`) |
+| 2 | `otx` | **AlienVault OTX** | Free / Keyless *(optional `-otx-key`)* | Paginated passive URL list across domain & subdomains |
+| 3 | `urlscan` | **URLScan.io** | Free / Keyless *(optional `-urlscan-key`)* | Scanned live page & task URLs |
+| 4 | `commoncrawl` | **Common Crawl (Multi-Index)** | Free / Keyless | Crawled URLs across the **latest 3 Common Crawl indexes** (`-cc-indexes`) |
+| 5 | `arquivo` | **Arquivo.pt Web Archive CDX** | Free / Keyless | Independent European web archive historical URLs (great backup when Wayback is down!) |
+| 6 | `hackertarget` | **HackerTarget** | Free / Keyless | Live crawled page links (`pagelinks`) + passive subdomains (`hostsearch`) |
+| 7 | `sitemaps` | **Live `robots.txt` + `sitemap.xml` Harvester** | Free / Keyless | `Disallow:`/`Allow:` paths + recursive XML `<loc>` endpoints |
+| 8 | `crtsh` | **crt.sh** | Free / Keyless | Certificate Transparency subdomain endpoints |
+| 9 | `certspotter` | **SSLMate CertSpotter** | Free / Keyless | Real-time Certificate Transparency subdomain endpoints |
+| 10 | `subdomaincenter` | **Subdomain.center** | Free / Keyless | Passive subdomain intelligence endpoints |
+| 11 | `virustotal` | **VirusTotal Domain Report** | Optional (`-vt-key` / `VT_API_KEY`) | `detected_urls`, `undetected_urls`, and subdomains |
+
+## Zero Exact Duplicates (Strict Canonical Deduplication)
+Every URL collected across all 11 platforms is normalized before entering a thread-safe `LinkedHashSet`:
+- Lowercases scheme (`HTTP://` -> `http://`) and hostname (`EXAMPLE.COM` -> `example.com`) while preserving case-sensitive paths and query parameters.
+- Strips redundant default ports (`:80` on `http://` and `:443` on `https://`) that archives like Wayback & CommonCrawl frequently emit as false duplicates.
+- Normalizes bare domain roots (`https://sub.example.com` == `https://sub.example.com/`).
+- Guarantees **0 exact duplicates** in your final `output.txt` file!
 
 ---
 
@@ -29,15 +38,19 @@ java -jar ParamFinder.jar -d <domain> [options]
 |---|---|
 | `-d, --domain <domain>` | Target domain to scan (includes subdomains by default) |
 | `-l, --list <file>` | File containing list of target domains (one per line) |
-| `-o, --output <file>` | Save deduplicated URLs to file (omit to print to stdout) |
+| `-o, --output <file>` | Save strictly deduplicated URLs to file (omit to print to stdout) |
 | `-all, --all` | **Return EVERY type of URL & endpoint** (disables blacklist completely) |
 | `-p, --params` | Extract URLs with query parameters (`?key=val`) only (combinable with `-all`) |
 | `-ext, --only-ext <list>` | Return ONLY URLs ending with these extensions (e.g. `-ext .js,.json,.pdf,.txt`) |
 | `-include <list>` | Keep default blacklist EXCEPT un-blacklist these extensions |
 | `-exclude <list>` | Use custom extension blacklist instead of default |
-| `-sources <list>` | Sources to query: `wayback,otx,urlscan,commoncrawl` or `all` (default: `all`) |
+| `-sources <list>` | Comma-separated sources or `all` (default: all 11) |
+| `-cc-indexes <n>` | Number of latest CommonCrawl indexes to query (default: `3`) |
+| `-vt-key <key>` | Optional VirusTotal API key (or set `VT_API_KEY` env var) |
+| `-urlscan-key <key>` | Optional URLScan.io API key (or set `URLSCAN_API_KEY` env var) |
+| `-otx-key <key>` | Optional AlienVault OTX API key (or set `OTX_API_KEY` env var) |
 | `-no-subs` | Only collect URLs for the exact host (exclude subdomains) |
-| `-timeout <sec>` | HTTP connect/read timeout in seconds (default: `30`) |
+| `-timeout <sec>` | HTTP connect/read timeout in seconds (default: `25`) |
 | `-max-pages <n>` | Max pagination pages for OTX (default: `20`, `0` = unlimited) |
 | `-silent` | Suppress banner and logs (clean URLs only) |
 | `-no-color` | Disable ANSI terminal colors |
@@ -46,7 +59,7 @@ java -jar ParamFinder.jar -d <domain> [options]
 
 ## Examples
 
-### 1. Get EVERY Type of Endpoint & File (No Blacklist!)
+### 1. Get EVERY Type of Endpoint Across All 11 Platforms (Zero Duplicates!)
 ```bash
 java -jar ParamFinder.jar -d example.com -all -o output.txt
 ```
@@ -61,9 +74,9 @@ java -jar ParamFinder.jar -d example.com -all -p -o all_params.txt
 java -jar ParamFinder.jar -d example.com -ext .js,.json,.pdf,.txt,.xml -o juicy_endpoints.txt
 ```
 
-### 4. Keep Default Blacklist EXCEPT Allow `.js`, `.json`, and `.pdf`
+### 4. Include VirusTotal Alongside All 10 Keyless Sources
 ```bash
-java -jar ParamFinder.jar -d example.com -include .js,.json,.pdf -o filtered.txt
+java -jar ParamFinder.jar -d example.com -all -vt-key YOUR_VT_KEY -o output.txt
 ```
 
 ### 5. Pipe Directly into `curlprobe` to Check Live Status Codes (`200`, `301`, `302`, `404`)

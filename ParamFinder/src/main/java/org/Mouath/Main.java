@@ -17,9 +17,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -29,8 +31,22 @@ import java.util.regex.Pattern;
 
 public class Main {
 
-    private static final String VERSION = "2.0.0";
+    private static final String VERSION = "2.5.0";
     private static final String USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 ParamFinder/" + VERSION;
+
+    private static final List<String> ALL_DEFAULT_SOURCES = Collections.unmodifiableList(Arrays.asList(
+            "wayback",
+            "otx",
+            "urlscan",
+            "commoncrawl",
+            "arquivo",
+            "hackertarget",
+            "sitemaps",
+            "crtsh",
+            "certspotter",
+            "subdomaincenter",
+            "virustotal"
+    ));
 
     private static final Set<String> DEFAULT_BLACKLIST = Collections.unmodifiableSet(new LinkedHashSet<String>(Arrays.asList(
             ".jpg", ".jpeg", ".png", ".gif", ".pdf", ".svg", ".json",
@@ -40,8 +56,13 @@ public class Main {
 
     private static final Pattern PARAM_URL_PATTERN = Pattern.compile("(https?://\\S+\\?\\S+)");
     private static final Pattern JSON_URL_PATTERN = Pattern.compile("\"url\"\\s*:\\s*\"(https?://(?:[^\"\\\\]|\\\\.)*)\"");
+    private static final Pattern ANY_HTTP_URL_PATTERN = Pattern.compile("\"(https?://(?:[^\"\\\\]|\\\\.)*)\"");
     private static final Pattern CDX_API_PATTERN = Pattern.compile("\"cdx-api\"\\s*:\\s*\"(https?://[^\"]+)\"");
     private static final Pattern HAS_NEXT_TRUE_PATTERN = Pattern.compile("\"has_next\"\\s*:\\s*true");
+    private static final Pattern XML_LOC_PATTERN = Pattern.compile("<loc>\\s*(https?://[^<\\s]+)\\s*</loc>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CRTSH_NAME_PATTERN = Pattern.compile("\"name_value\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    private static final Pattern CERTSPOTTER_DNS_PATTERN = Pattern.compile("\"dns_names\"\\s*:\\s*\\[(.*?)\\]", Pattern.DOTALL);
+    private static final Pattern QUOTED_STRING_PATTERN = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"");
 
     private static class Config {
         String domain = null;
@@ -52,12 +73,16 @@ public class Main {
         boolean noSubs = false;
         boolean silent = false;
         boolean noColor = false;
-        int timeoutSec = 30;
+        int timeoutSec = 25;
         int maxPages = 20;
+        int ccIndexes = 3;
+        String vtApiKey = System.getenv("VT_API_KEY");
+        String urlscanApiKey = System.getenv("URLSCAN_API_KEY");
+        String otxApiKey = System.getenv("OTX_API_KEY");
         Set<String> onlyExtensions = new LinkedHashSet<String>();
         Set<String> includeExtensions = new LinkedHashSet<String>();
         Set<String> excludeExtensions = new LinkedHashSet<String>();
-        List<String> sources = new ArrayList<String>(Arrays.asList("wayback", "otx", "urlscan", "commoncrawl"));
+        List<String> sources = new ArrayList<String>(ALL_DEFAULT_SOURCES);
     }
 
     public static void main(String[] args) {
@@ -73,7 +98,6 @@ public class Main {
         }
 
         if (cfg == null) {
-            // --help was printed
             System.exit(0);
             return;
         }
@@ -118,9 +142,10 @@ public class Main {
                 modeDesc = "Default ParamFinder Blacklist (17 static extensions skipped; pass -all for every URL)";
             }
             info(cfg, "[+] Targets: " + domains.size() + " | Mode: " + modeDesc + (cfg.extractParamsOnly ? " [Params Only]" : ""));
-            info(cfg, "[+] Sources: " + String.join(", ", cfg.sources) + " | Subdomains: " + (!cfg.noSubs));
+            info(cfg, "[+] Sources (" + cfg.sources.size() + "): " + String.join(", ", cfg.sources) + " | Subdomains: " + (!cfg.noSubs) + " | Dedup: STRICT");
         }
 
+        // LinkedHashSet preserves insertion order and guarantees ZERO exact duplicates
         Set<String> collected = new LinkedHashSet<String>();
         for (String targetDomain : domains) {
             if (!cfg.silent) {
@@ -133,7 +158,7 @@ public class Main {
             if (cfg.outputFile != null && !cfg.outputFile.trim().isEmpty()) {
                 writeOutputFile(cfg.outputFile, collected);
                 if (!cfg.silent) {
-                    info(cfg, "[*] Saved " + collected.size() + " unique URL(s) to " + cfg.outputFile);
+                    info(cfg, "[*] Saved " + collected.size() + " unique deduplicated URL(s) to " + cfg.outputFile);
                 }
             } else {
                 BufferedWriter stdout = new BufferedWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8));
@@ -143,7 +168,7 @@ public class Main {
                 }
                 stdout.flush();
                 if (!cfg.silent) {
-                    System.err.println(color(cfg, ConsoleColors.GREEN_BOLD) + "[*] Total unique URL(s) found: " + collected.size() + color(cfg, ConsoleColors.RESET));
+                    System.err.println(color(cfg, ConsoleColors.GREEN_BOLD) + "[*] Total unique deduplicated URL(s) found: " + collected.size() + color(cfg, ConsoleColors.RESET));
                 }
             }
         } catch (IOException e) {
@@ -170,7 +195,7 @@ public class Main {
                 printUsage();
                 return null;
             } else if ("-v".equals(arg) || "--version".equals(arg)) {
-                System.out.println("ParamFinder v" + VERSION + " (Upgraded Multi-Source & -all Edition)");
+                System.out.println("ParamFinder v" + VERSION + " (11-Platform Parallel Archive & -all Edition)");
                 return null;
             } else if ("-d".equals(arg) || "--domain".equals(arg)) {
                 cfg.domain = requireNext(args, ++i, arg);
@@ -192,7 +217,7 @@ public class Main {
                 String val = requireNext(args, ++i, arg).toLowerCase(Locale.ROOT);
                 cfg.sources.clear();
                 if ("all".equals(val)) {
-                    cfg.sources.addAll(Arrays.asList("wayback", "otx", "urlscan", "commoncrawl"));
+                    cfg.sources.addAll(ALL_DEFAULT_SOURCES);
                 } else {
                     for (String part : val.split(",")) {
                         String trimmed = part.trim();
@@ -201,12 +226,20 @@ public class Main {
                         }
                     }
                 }
+            } else if ("-cc-indexes".equals(arg) || "--cc-indexes".equals(arg)) {
+                cfg.ccIndexes = parsePositiveInt(requireNext(args, ++i, arg), arg);
+            } else if ("-vt-key".equals(arg) || "--vt-key".equals(arg)) {
+                cfg.vtApiKey = requireNext(args, ++i, arg).trim();
+            } else if ("-urlscan-key".equals(arg) || "--urlscan-key".equals(arg)) {
+                cfg.urlscanApiKey = requireNext(args, ++i, arg).trim();
+            } else if ("-otx-key".equals(arg) || "--otx-key".equals(arg)) {
+                cfg.otxApiKey = requireNext(args, ++i, arg).trim();
             } else if ("-no-subs".equals(arg) || "--no-subs".equals(arg)) {
                 cfg.noSubs = true;
             } else if ("-timeout".equals(arg) || "--timeout".equals(arg)) {
-                cfg.timeoutSec = parsePositiveInt(requireNext(args, ++i, arg), arg, 30);
+                cfg.timeoutSec = parsePositiveInt(requireNext(args, ++i, arg), arg);
             } else if ("-max-pages".equals(arg) || "--max-pages".equals(arg)) {
-                cfg.maxPages = parseNonNegativeInt(requireNext(args, ++i, arg), arg, 20);
+                cfg.maxPages = parseNonNegativeInt(requireNext(args, ++i, arg), arg);
             } else if ("-silent".equals(arg) || "--silent".equals(arg)) {
                 cfg.silent = true;
             } else if ("-no-color".equals(arg) || "--no-color".equals(arg)) {
@@ -217,7 +250,7 @@ public class Main {
         }
 
         if (cfg.sources.isEmpty()) {
-            cfg.sources.addAll(Arrays.asList("wayback", "otx", "urlscan", "commoncrawl"));
+            cfg.sources.addAll(ALL_DEFAULT_SOURCES);
         }
         return cfg;
     }
@@ -229,7 +262,7 @@ public class Main {
         return args[idx];
     }
 
-    private static int parsePositiveInt(String val, String flag, int fallback) {
+    private static int parsePositiveInt(String val, String flag) {
         try {
             int parsed = Integer.parseInt(val.trim());
             if (parsed <= 0) {
@@ -241,7 +274,7 @@ public class Main {
         }
     }
 
-    private static int parseNonNegativeInt(String val, String flag, int fallback) {
+    private static int parseNonNegativeInt(String val, String flag) {
         try {
             int parsed = Integer.parseInt(val.trim());
             if (parsed < 0) {
@@ -282,7 +315,7 @@ public class Main {
 
     private static void collectForDomain(final String domain, final Config cfg, final Set<String> blacklist, final Set<String> collected) {
         final Set<String> syncCollected = Collections.synchronizedSet(collected);
-        int poolSize = Math.max(1, cfg.sources.size());
+        int poolSize = Math.max(1, Math.min(cfg.sources.size(), 12));
         ExecutorService executor = Executors.newFixedThreadPool(poolSize);
         final CountDownLatch latch = new CountDownLatch(cfg.sources.size());
 
@@ -300,6 +333,23 @@ public class Main {
                             fetchURLScan(domain, cfg, blacklist, localSet);
                         } else if ("commoncrawl".equals(source) || "cc".equals(source)) {
                             fetchCommonCrawl(domain, cfg, blacklist, localSet);
+                        } else if ("arquivo".equals(source) || "arquivopt".equals(source)) {
+                            fetchArquivoPt(domain, cfg, blacklist, localSet);
+                        } else if ("hackertarget".equals(source)) {
+                            fetchHackerTarget(domain, cfg, blacklist, localSet);
+                        } else if ("sitemaps".equals(source) || "robots".equals(source)) {
+                            fetchRobotsAndSitemaps(domain, cfg, blacklist, localSet);
+                        } else if ("crtsh".equals(source)) {
+                            fetchCrtSh(domain, cfg, blacklist, localSet);
+                        } else if ("certspotter".equals(source)) {
+                            fetchCertSpotter(domain, cfg, blacklist, localSet);
+                        } else if ("subdomaincenter".equals(source)) {
+                            fetchSubdomainCenter(domain, cfg, blacklist, localSet);
+                        } else if ("virustotal".equals(source) || "vt".equals(source)) {
+                            if (cfg.vtApiKey == null || cfg.vtApiKey.isEmpty()) {
+                                return; // Silently skip VT when no API key is configured
+                            }
+                            fetchVirusTotal(domain, cfg, blacklist, localSet);
                         } else {
                             if (!cfg.silent) {
                                 synchronized (System.err) {
@@ -308,17 +358,22 @@ public class Main {
                             }
                             return;
                         }
+
                         int newlyAdded = 0;
+                        int skippedDups = 0;
                         synchronized (syncCollected) {
                             for (String u : localSet) {
                                 if (syncCollected.add(u)) {
                                     newlyAdded++;
+                                } else {
+                                    skippedDups++;
                                 }
                             }
                         }
                         if (!cfg.silent) {
                             synchronized (System.out) {
-                                info(cfg, "  [+] [" + source + "] fetched " + localSet.size() + " URL(s) (+" + newlyAdded + " new unique)");
+                                info(cfg, "  [+] [" + source + "] fetched " + localSet.size()
+                                        + " URL(s) (+" + newlyAdded + " unique, " + skippedDups + " dup(s) removed)");
                             }
                         }
                     } catch (Exception e) {
@@ -343,6 +398,9 @@ public class Main {
         }
     }
 
+    // =========================================================================
+    // SOURCE 1: Internet Archive Wayback Machine CDX
+    // =========================================================================
     private static void fetchWayback(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
         String matchType = cfg.noSubs ? "host" : "domain";
         String endpoint = "https://web.archive.org/cdx/search/cdx?url="
@@ -350,7 +408,7 @@ public class Main {
                 + "&matchType=" + matchType
                 + "&output=txt&collapse=urlkey&fl=original";
 
-        HttpURLConnection conn = openConnectionWithRetry(endpoint, cfg.timeoutSec, 1);
+        HttpURLConnection conn = openConnectionWithRetry(endpoint, cfg.timeoutSec, 1, null);
         try {
             int status = conn.getResponseCode();
             String contentType = conn.getContentType();
@@ -358,7 +416,7 @@ public class Main {
                 throw new IOException("HTTP " + status);
             }
             if (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("text/html")) {
-                throw new IOException("Wayback Machine returned HTML (temporarily offline or rate-limited)");
+                throw new IOException("Wayback Machine returned HTML (temporarily offline)");
             }
 
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -372,13 +430,21 @@ public class Main {
         }
     }
 
+    // =========================================================================
+    // SOURCE 2: AlienVault OTX (Paginated Passive URL Intelligence)
+    // =========================================================================
     private static void fetchOTX(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        Map<String, String> headers = null;
+        if (cfg.otxApiKey != null && !cfg.otxApiKey.isEmpty()) {
+            headers = new HashMap<String, String>();
+            headers.put("X-OTX-API-KEY", cfg.otxApiKey);
+        }
         int page = 1;
         while (cfg.maxPages == 0 || page <= cfg.maxPages) {
             String endpoint = "https://otx.alienvault.com/api/v1/indicators/domain/"
                     + URLEncoder.encode(domain, "UTF-8")
                     + "/url_list?limit=500&page=" + page;
-            String body = httpGetString(endpoint, cfg.timeoutSec);
+            String body = httpGetString(endpoint, cfg.timeoutSec, headers);
             if (body == null || body.isEmpty()) {
                 break;
             }
@@ -398,12 +464,20 @@ public class Main {
         }
     }
 
+    // =========================================================================
+    // SOURCE 3: URLScan.io Search API
+    // =========================================================================
     private static void fetchURLScan(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        Map<String, String> headers = null;
+        if (cfg.urlscanApiKey != null && !cfg.urlscanApiKey.isEmpty()) {
+            headers = new HashMap<String, String>();
+            headers.put("API-Key", cfg.urlscanApiKey);
+        }
         String query = (cfg.noSubs ? "page.domain:" : "domain:") + domain;
         String endpoint = "https://urlscan.io/api/v1/search/?q="
                 + URLEncoder.encode(query, "UTF-8")
                 + "&size=1000";
-        String body = httpGetString(endpoint, cfg.timeoutSec);
+        String body = httpGetString(endpoint, cfg.timeoutSec, headers);
         if (body == null || body.isEmpty()) {
             return;
         }
@@ -415,27 +489,72 @@ public class Main {
         }
     }
 
+    // =========================================================================
+    // SOURCE 4: Common Crawl Multi-Index CDX (Queries Latest N Indexes!)
+    // =========================================================================
     private static void fetchCommonCrawl(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
-        String collInfo = httpGetString("https://index.commoncrawl.org/collinfo.json", Math.min(cfg.timeoutSec, 15));
+        String collInfo = httpGetString("https://index.commoncrawl.org/collinfo.json", Math.min(cfg.timeoutSec, 15), null);
         if (collInfo == null || collInfo.isEmpty()) {
             throw new IOException("Empty collinfo.json");
         }
+        List<String> cdxApis = new ArrayList<String>();
         Matcher apiMatcher = CDX_API_PATTERN.matcher(collInfo);
-        if (!apiMatcher.find()) {
-            throw new IOException("Could not resolve latest CommonCrawl CDX API");
+        while (apiMatcher.find() && cdxApis.size() < cfg.ccIndexes) {
+            cdxApis.add(apiMatcher.group(1));
         }
-        String cdxApi = apiMatcher.group(1);
-        String urlPattern = cfg.noSubs ? (domain + "/*") : ("*." + domain + "/*");
-        String endpoint = cdxApi + "?url=" + URLEncoder.encode(urlPattern, "UTF-8") + "&output=json&fl=url";
+        if (cdxApis.isEmpty()) {
+            throw new IOException("Could not resolve CommonCrawl CDX APIs");
+        }
 
-        HttpURLConnection conn = openConnectionWithRetry(endpoint, cfg.timeoutSec, 1);
+        String urlPattern = cfg.noSubs ? (domain + "/*") : ("*." + domain + "/*");
+        String encodedPattern = URLEncoder.encode(urlPattern, "UTF-8");
+
+        for (String cdxApi : cdxApis) {
+            String endpoint = cdxApi + "?url=" + encodedPattern + "&output=json&fl=url";
+            try {
+                HttpURLConnection conn = openConnectionWithRetry(endpoint, cfg.timeoutSec, 0, null);
+                try {
+                    int status = conn.getResponseCode();
+                    if (status != 200) {
+                        continue;
+                    }
+                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            Matcher m = JSON_URL_PATTERN.matcher(line);
+                            if (m.find()) {
+                                String candidate = unescapeJsonString(m.group(1));
+                                processCandidateURL(candidate, domain, cfg, blacklist, collected);
+                            }
+                        }
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+            } catch (IOException ignored) {
+                // Move on to next CC index cleanly
+            }
+        }
+    }
+
+    // =========================================================================
+    // SOURCE 5: Arquivo.pt Web Archive CDX (Independent European Archive)
+    // =========================================================================
+    private static void fetchArquivoPt(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        String urlPattern = cfg.noSubs ? (domain + "/*") : ("*." + domain + "/*");
+        String endpoint = "https://arquivo.pt/wayback/cdx?url="
+                + URLEncoder.encode(urlPattern, "UTF-8")
+                + "&output=json&fields=url&collapse=urlkey&limit=10000";
+
+        HttpURLConnection conn = openConnectionWithRetry(endpoint, cfg.timeoutSec, 1, null);
         try {
             int status = conn.getResponseCode();
-            if (status == 404) {
-                return;
-            }
             if (status != 200) {
                 throw new IOException("HTTP " + status);
+            }
+            String ct = conn.getContentType();
+            if (ct != null && ct.toLowerCase(Locale.ROOT).contains("text/html")) {
+                throw new IOException("Arquivo.pt returned HTML");
             }
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -452,7 +571,200 @@ public class Main {
         }
     }
 
-    private static HttpURLConnection openConnectionWithRetry(String urlStr, int timeoutSec, int retries) throws IOException {
+    // =========================================================================
+    // SOURCE 6: HackerTarget (PageLinks + HostSearch)
+    // =========================================================================
+    private static void fetchHackerTarget(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        // 6a. PageLinks
+        try {
+            String linksUrl = "https://api.hackertarget.com/pagelinks/?q=" + URLEncoder.encode("https://" + domain, "UTF-8");
+            String body = httpGetString(linksUrl, Math.min(cfg.timeoutSec, 15), null);
+            if (body != null && !body.toLowerCase(Locale.ROOT).contains("api count exceeded")) {
+                for (String line : body.split("\\r?\\n")) {
+                    processCandidateURL(line.trim(), domain, cfg, blacklist, collected);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+
+        // 6b. HostSearch (Subdomains)
+        if (!cfg.noSubs) {
+            try {
+                String hostUrl = "https://api.hackertarget.com/hostsearch/?q=" + URLEncoder.encode(domain, "UTF-8");
+                String body = httpGetString(hostUrl, Math.min(cfg.timeoutSec, 15), null);
+                if (body != null && !body.toLowerCase(Locale.ROOT).contains("api count exceeded")) {
+                    for (String line : body.split("\\r?\\n")) {
+                        int comma = line.indexOf(',');
+                        if (comma > 0) {
+                            String host = line.substring(0, comma).trim();
+                            if (isValidHostname(host)) {
+                                processCandidateURL("https://" + host + "/", domain, cfg, blacklist, collected);
+                            }
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    // =========================================================================
+    // SOURCE 7: Live robots.txt & sitemap.xml Recursive Endpoint Harvester
+    // =========================================================================
+    private static void fetchRobotsAndSitemaps(String domain, Config cfg, Set<String> blacklist, Set<String> collected) {
+        Set<String> sitemapUrls = new LinkedHashSet<String>();
+        sitemapUrls.add("https://" + domain + "/sitemap.xml");
+        sitemapUrls.add("https://" + domain + "/sitemap_index.xml");
+
+        // 7a. Fetch robots.txt
+        try {
+            String robotsBody = httpGetString("https://" + domain + "/robots.txt", Math.min(cfg.timeoutSec, 10), null);
+            if (robotsBody != null && !robotsBody.toLowerCase(Locale.ROOT).contains("<html")) {
+                for (String rawLine : robotsBody.split("\\r?\\n")) {
+                    String line = rawLine.trim();
+                    int hash = line.indexOf('#');
+                    if (hash >= 0) {
+                        line = line.substring(0, hash).trim();
+                    }
+                    String low = line.toLowerCase(Locale.ROOT);
+                    if (low.startsWith("disallow:") || low.startsWith("allow:")) {
+                        String path = line.substring(line.indexOf(':') + 1).trim();
+                        if (path.startsWith("/") && !path.contains("*")) {
+                            processCandidateURL("https://" + domain + path, domain, cfg, blacklist, collected);
+                        }
+                    } else if (low.startsWith("sitemap:")) {
+                        String sm = line.substring(line.indexOf(':') + 1).trim();
+                        if (sm.startsWith("http://") || sm.startsWith("https://")) {
+                            sitemapUrls.add(sm);
+                            processCandidateURL(sm, domain, cfg, blacklist, collected);
+                        }
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+        }
+
+        // 7b. Parse Sitemaps (supports nested sitemap indexes up to 15 child sitemaps)
+        Set<String> visitedSitemaps = new LinkedHashSet<String>();
+        List<String> queue = new ArrayList<String>(sitemapUrls);
+        int fetchedCount = 0;
+        while (!queue.isEmpty() && fetchedCount < 15) {
+            String smUrl = queue.remove(0);
+            if (!visitedSitemaps.add(smUrl)) {
+                continue;
+            }
+            fetchedCount++;
+            try {
+                String xml = httpGetString(smUrl, Math.min(cfg.timeoutSec, 12), null);
+                if (xml == null || xml.isEmpty()) {
+                    continue;
+                }
+                Matcher locMatcher = XML_LOC_PATTERN.matcher(xml);
+                while (locMatcher.find()) {
+                    String loc = locMatcher.group(1).trim();
+                    processCandidateURL(loc, domain, cfg, blacklist, collected);
+                    if (loc.toLowerCase(Locale.ROOT).endsWith(".xml") && !visitedSitemaps.contains(loc) && queue.size() < 20) {
+                        queue.add(loc);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    // =========================================================================
+    // SOURCE 8: crt.sh Certificate Transparency Logs
+    // =========================================================================
+    private static void fetchCrtSh(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        if (cfg.noSubs) {
+            return;
+        }
+        String endpoint = "https://crt.sh/?q=." + URLEncoder.encode(domain, "UTF-8") + "&output=json";
+        String body = httpGetString(endpoint, cfg.timeoutSec, null);
+        if (body == null || body.isEmpty()) {
+            return;
+        }
+        Matcher m = CRTSH_NAME_PATTERN.matcher(body);
+        while (m.find()) {
+            String rawNames = unescapeJsonString(m.group(1));
+            for (String entry : rawNames.split("\\r?\\n")) {
+                String host = cleanWildcardHost(entry);
+                if (isValidHostname(host)) {
+                    processCandidateURL("https://" + host + "/", domain, cfg, blacklist, collected);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // SOURCE 9: SSLMate CertSpotter Certificate Transparency API
+    // =========================================================================
+    private static void fetchCertSpotter(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        if (cfg.noSubs) {
+            return;
+        }
+        String endpoint = "https://api.certspotter.com/v1/issuances?domain="
+                + URLEncoder.encode(domain, "UTF-8")
+                + "&include_subdomains=true&expand=dns_names";
+        String body = httpGetString(endpoint, Math.min(cfg.timeoutSec, 15), null);
+        if (body == null || body.isEmpty()) {
+            return;
+        }
+        Matcher arrMatcher = CERTSPOTTER_DNS_PATTERN.matcher(body);
+        while (arrMatcher.find()) {
+            Matcher strMatcher = QUOTED_STRING_PATTERN.matcher(arrMatcher.group(1));
+            while (strMatcher.find()) {
+                String host = cleanWildcardHost(unescapeJsonString(strMatcher.group(1)));
+                if (isValidHostname(host)) {
+                    processCandidateURL("https://" + host + "/", domain, cfg, blacklist, collected);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // SOURCE 10: Subdomain.center Passive Subdomain API
+    // =========================================================================
+    private static void fetchSubdomainCenter(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        if (cfg.noSubs) {
+            return;
+        }
+        String endpoint = "https://api.subdomain.center/?domain=" + URLEncoder.encode(domain, "UTF-8");
+        String body = httpGetString(endpoint, Math.min(cfg.timeoutSec, 15), null);
+        if (body == null || body.isEmpty()) {
+            return;
+        }
+        Matcher m = QUOTED_STRING_PATTERN.matcher(body);
+        while (m.find()) {
+            String host = cleanWildcardHost(unescapeJsonString(m.group(1)));
+            if (isValidHostname(host)) {
+                processCandidateURL("https://" + host + "/", domain, cfg, blacklist, collected);
+            }
+        }
+    }
+
+    // =========================================================================
+    // SOURCE 11: VirusTotal Domain Report (Optional -vt-key or $VT_API_KEY)
+    // =========================================================================
+    private static void fetchVirusTotal(String domain, Config cfg, Set<String> blacklist, Set<String> collected) throws IOException {
+        String endpoint = "https://www.virustotal.com/vtapi/v2/domain/report?apikey="
+                + URLEncoder.encode(cfg.vtApiKey, "UTF-8")
+                + "&domain=" + URLEncoder.encode(domain, "UTF-8");
+        String body = httpGetString(endpoint, cfg.timeoutSec, null);
+        if (body == null || body.isEmpty()) {
+            return;
+        }
+        Matcher m = ANY_HTTP_URL_PATTERN.matcher(body);
+        while (m.find()) {
+            String candidate = unescapeJsonString(m.group(1));
+            processCandidateURL(candidate, domain, cfg, blacklist, collected);
+        }
+    }
+
+    // =========================================================================
+    // HTTP Client & Retry Helper
+    // =========================================================================
+    private static HttpURLConnection openConnectionWithRetry(String urlStr, int timeoutSec, int retries, Map<String, String> extraHeaders) throws IOException {
         IOException lastEx = null;
         for (int attempt = 0; attempt <= retries; attempt++) {
             HttpURLConnection conn = null;
@@ -465,6 +777,11 @@ public class Main {
                 conn.setReadTimeout(timeoutSec * 1000);
                 conn.setRequestProperty("User-Agent", USER_AGENT);
                 conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+                if (extraHeaders != null) {
+                    for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                        conn.setRequestProperty(entry.getKey(), entry.getValue());
+                    }
+                }
 
                 int code = conn.getResponseCode();
                 String ct = conn.getContentType();
@@ -477,7 +794,7 @@ public class Main {
                     lastEx = new IOException("HTTP " + code);
                     if (attempt < retries) {
                         try {
-                            Thread.sleep(1000L * (attempt + 1));
+                            Thread.sleep(900L * (attempt + 1));
                         } catch (InterruptedException ignored) {
                             Thread.currentThread().interrupt();
                         }
@@ -490,10 +807,13 @@ public class Main {
                 if (conn != null) {
                     conn.disconnect();
                 }
+                if (e.getMessage() != null && e.getMessage().contains("temporarily offline")) {
+                    throw e; // Fail fast on HTML maintenance pages
+                }
                 lastEx = e;
                 if (attempt < retries) {
                     try {
-                        Thread.sleep(800L * (attempt + 1));
+                        Thread.sleep(700L * (attempt + 1));
                     } catch (InterruptedException ignored) {
                         Thread.currentThread().interrupt();
                     }
@@ -503,8 +823,8 @@ public class Main {
         throw lastEx != null ? lastEx : new IOException("Connection failed");
     }
 
-    private static String httpGetString(String urlStr, int timeoutSec) throws IOException {
-        HttpURLConnection conn = openConnectionWithRetry(urlStr, timeoutSec, 1);
+    private static String httpGetString(String urlStr, int timeoutSec, Map<String, String> extraHeaders) throws IOException {
+        HttpURLConnection conn = openConnectionWithRetry(urlStr, timeoutSec, 1, extraHeaders);
         try {
             int status = conn.getResponseCode();
             if (status != 200) {
@@ -525,32 +845,116 @@ public class Main {
         }
     }
 
+    // =========================================================================
+    // URL Validation, Canonical Normalization & Strict Deduplication
+    // =========================================================================
     private static void processCandidateURL(String rawUrl, String targetDomain, Config cfg, Set<String> blacklist, Set<String> collected) {
         if (rawUrl == null || rawUrl.isEmpty()) {
             return;
         }
-        String lower = rawUrl.toLowerCase(Locale.ROOT);
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+        String canonical = canonicalizeURL(rawUrl.trim());
+        if (canonical == null) {
             return;
         }
-        if (rawUrl.contains("<") || rawUrl.contains(">") || rawUrl.contains(" ")) {
+        if (!hostMatchesTarget(canonical, targetDomain, cfg.noSubs)) {
             return;
         }
-        if (!hostMatchesTarget(rawUrl, targetDomain, cfg.noSubs)) {
-            return;
-        }
-        if (!passesExtensionFilter(rawUrl, cfg, blacklist)) {
+        if (!passesExtensionFilter(canonical, cfg, blacklist)) {
             return;
         }
 
         if (cfg.extractParamsOnly) {
-            Matcher matcher = PARAM_URL_PATTERN.matcher(rawUrl);
+            Matcher matcher = PARAM_URL_PATTERN.matcher(canonical);
             while (matcher.find()) {
                 collected.add(matcher.group());
             }
         } else {
-            collected.add(rawUrl);
+            collected.add(canonical);
         }
+    }
+
+    /**
+     * Normalizes scheme/host casing and removes redundant default ports (:80 / :443)
+     * so cross-archive duplicates like http://EXAMPLE.COM:80/a and http://example.com/a
+     * collapse into a single unique URL while preserving case-sensitive paths & queries.
+     */
+    private static String canonicalizeURL(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        if (raw.contains("<") || raw.contains(">") || raw.contains(" ") || raw.contains("\t") || raw.contains("\n") || raw.contains("\r")) {
+            return null;
+        }
+        int schemeIdx = raw.indexOf("://");
+        if (schemeIdx <= 0) {
+            return null;
+        }
+        String scheme = raw.substring(0, schemeIdx).toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            return null;
+        }
+
+        int authStart = schemeIdx + 3;
+        int pathStart = raw.length();
+        for (int i = authStart; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                pathStart = i;
+                break;
+            }
+        }
+
+        String authority = raw.substring(authStart, pathStart);
+        String remainder = raw.substring(pathStart);
+
+        // Strip userinfo if present when normalizing host:port
+        String userInfoPrefix = "";
+        int atIdx = authority.lastIndexOf('@');
+        if (atIdx >= 0) {
+            userInfoPrefix = authority.substring(0, atIdx + 1);
+            authority = authority.substring(atIdx + 1);
+        }
+        if (authority.isEmpty()) {
+            return null;
+        }
+
+        String hostPart = authority;
+        String portPart = "";
+        int colonIdx = authority.lastIndexOf(':');
+        if (colonIdx > 0 && authority.indexOf(']') < colonIdx) {
+            hostPart = authority.substring(0, colonIdx);
+            portPart = authority.substring(colonIdx + 1);
+        }
+        hostPart = hostPart.toLowerCase(Locale.ROOT);
+        while (hostPart.endsWith(".")) {
+            hostPart = hostPart.substring(0, hostPart.length() - 1);
+        }
+        if (hostPart.isEmpty()) {
+            return null;
+        }
+
+        // Remove default ports (:80 on http, :443 on https)
+        if (("http".equals(scheme) && "80".equals(portPart)) || ("https".equals(scheme) && "443".equals(portPart))) {
+            portPart = "";
+        }
+
+        // Ensure bare domain URLs consistently have "/" so https://a.com and https://a.com/ deduplicate cleanly
+        if (remainder.isEmpty()) {
+            remainder = "/";
+        } else if (remainder.startsWith("?")) {
+            remainder = "/" + remainder;
+        }
+        if (remainder.endsWith("?") || remainder.endsWith("#")) {
+            remainder = remainder.substring(0, remainder.length() - 1);
+        }
+
+        StringBuilder sb = new StringBuilder(raw.length());
+        sb.append(scheme).append("://").append(userInfoPrefix).append(hostPart);
+        if (!portPart.isEmpty()) {
+            sb.append(':').append(portPart);
+        }
+        sb.append(remainder);
+        return sb.toString();
     }
 
     private static boolean hostMatchesTarget(String rawUrl, String targetDomain, boolean noSubs) {
@@ -574,7 +978,6 @@ public class Main {
             }
         } catch (Exception ignored) {
         }
-        // Fallback manual parse for URLs with unescaped query characters
         int schemeIdx = rawUrl.indexOf("://");
         if (schemeIdx < 0) {
             return null;
@@ -594,6 +997,34 @@ public class Main {
             host = host.substring(at + 1);
         }
         return host;
+    }
+
+    private static String cleanWildcardHost(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String h = raw.trim().toLowerCase(Locale.ROOT);
+        while (h.startsWith("*.")) {
+            h = h.substring(2);
+        }
+        while (h.startsWith(".")) {
+            h = h.substring(1);
+        }
+        return h;
+    }
+
+    private static boolean isValidHostname(String host) {
+        if (host == null || host.isEmpty() || host.length() > 253 || !host.contains(".")) {
+            return false;
+        }
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String extractPathLower(String rawUrl) {
@@ -730,7 +1161,7 @@ public class Main {
                 + " | |_) |  / _` | | '__|  / _` | | '_ ` _ \\  | |_    | | | '_ \\   / _` |  / _ \\ | '__|\n"
                 + " |  __/  | (_| | | |    | (_| | | | | | | | |  _|   | | | | | | | (_| | |  __/ | |\n"
                 + " |_|      \\__,_| |_|     \\__,_| |_| |_| |_| |_|     |_| |_| |_|  \\__,_|  \\___| |_|\n"
-                + "                                                      v" + VERSION + " (Upgraded -all & Multi-Source Edition)\n"
+                + "                                                      v" + VERSION + " (11-Platform Parallel & -all Edition)\n"
                 + "\t\t\t\t\t\tOriginal: MouathA | Upgraded: flysand-ZR-7 (DeZsec)" + r + "\n");
     }
 
@@ -741,30 +1172,34 @@ public class Main {
         System.out.println("Target & Output:");
         System.out.println("  -d, --domain <domain>       Target domain to scan (includes subdomains by default)");
         System.out.println("  -l, --list <file>           File containing list of target domains (one per line)");
-        System.out.println("  -o, --output <file>         Save deduplicated URLs to file (omit to stream to stdout)");
+        System.out.println("  -o, --output <file>         Save strictly deduplicated URLs to file (omit to stream to stdout)");
         System.out.println("  -no-subs                    Only collect URLs for the exact domain (exclude subdomains)\n");
         System.out.println("URL & Extension Filtering:");
-        System.out.println("  -all, --all                 DISABLE blacklist — return EVERY URL & endpoint (.js, .json, .pdf, .txt, images, fonts, APIs, all)");
+        System.out.println("  -all, --all                 DISABLE blacklist — return EVERY URL & endpoint (.js, .json, .pdf, .txt, images, fonts, APIs)");
         System.out.println("  -p, --params                Extract URLs with query parameters (?key=val) only (combinable with -all)");
         System.out.println("  -ext, --only-ext <list>     Return ONLY URLs ending with these extensions (e.g. -ext .js,.json,.pdf,.txt,.env)");
         System.out.println("  -include <list>             Keep default blacklist EXCEPT allow these extensions (e.g. -include .js,.json,.pdf)");
         System.out.println("  -exclude <list>             Use a custom extension blacklist instead of default (e.g. -exclude .png,.jpg,.css)\n");
-        System.out.println("Sources & Performance:");
-        System.out.println("  -sources <list>             Comma-separated sources: wayback,otx,urlscan,commoncrawl or 'all' (default: all)");
-        System.out.println("  -timeout <sec>              HTTP connect/read timeout in seconds (default: 30)");
+        System.out.println("11 Parallel Platforms & Tuning:");
+        System.out.println("  -sources <list>             Comma-separated sources or 'all' (default: all 11):");
+        System.out.println("                              wayback, otx, urlscan, commoncrawl, arquivo, hackertarget,");
+        System.out.println("                              sitemaps, crtsh, certspotter, subdomaincenter, virustotal");
+        System.out.println("  -cc-indexes <n>             Number of latest CommonCrawl indexes to query (default: 3)");
+        System.out.println("  -vt-key <key>               VirusTotal API key (or set VT_API_KEY env var)");
+        System.out.println("  -urlscan-key <key>          Optional URLScan.io API key (or set URLSCAN_API_KEY env var)");
+        System.out.println("  -otx-key <key>              Optional AlienVault OTX API key (or set OTX_API_KEY env var)");
+        System.out.println("  -timeout <sec>              HTTP connect/read timeout in seconds (default: 25)");
         System.out.println("  -max-pages <n>              Max pagination pages for OTX (default: 20, 0 = unlimited)");
         System.out.println("  -silent                     Suppress banner and progress logs");
         System.out.println("  -no-color                   Disable ANSI color output");
         System.out.println("  -h, --help                  Show this help menu\n");
         System.out.println("Examples:");
-        System.out.println("  # Get EVERY type of URL/endpoint (including .js, .json, .pdf, .txt, images, fonts, APIs):");
+        System.out.println("  # Get EVERY type of URL/endpoint across all 11 platforms with ZERO exact duplicates:");
         System.out.println("  java -jar ParamFinder.jar -d example.com -all -o output.txt\n");
-        System.out.println("  # Get ALL parameterized URLs across every extension (even .js?v=1 or .pdf?id=2):");
+        System.out.println("  # Get ALL parameterized URLs across every extension:");
         System.out.println("  java -jar ParamFinder.jar -d example.com -all -p -o all_params.txt\n");
         System.out.println("  # Get ONLY JavaScript, JSON, PDF, and TXT endpoints:");
-        System.out.println("  java -jar ParamFinder.jar -d example.com -ext .js,.json,.pdf,.txt -o juicy_files.txt\n");
-        System.out.println("  # Pipe directly into curlprobe:");
-        System.out.println("  java -jar ParamFinder.jar -d example.com -all -silent | ./curlprobe/curlprobe.sh -mc 200,301,302");
+        System.out.println("  java -jar ParamFinder.jar -d example.com -ext .js,.json,.pdf,.txt -o juicy_files.txt");
     }
 
     private static String color(Config cfg, String code) {

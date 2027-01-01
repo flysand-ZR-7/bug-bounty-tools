@@ -13,3 +13,7 @@ ParamFinder/target/
 **/schemas/
 *report.json
 *report.md
+
+# Nested standalone companion repositories (managed in their own git repos)
+stealthsecret/
+urlbinder/
